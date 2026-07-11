@@ -13,6 +13,9 @@ import base64
 # ==========================
 CONVERT_TO_JPG = True
 
+# Groq vision-capable model. gpt-oss-120b does NOT support images.
+VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
+
 SUPPORTED_EXTENSIONS = [
     ".jpg",
     ".jpeg",
@@ -25,12 +28,10 @@ IMAGE_FOLDER = Path("images")
 CSV_OUTPUT_FILE = Path("metadata.csv")
 
 
-
 client = Groq(api_key=config("GROQ_API_KEY"))
 
 
 all_metadata = []
-
 
 
 def convert_to_jpg(image_path: Path) -> Path:
@@ -78,32 +79,50 @@ def extract_json(text: str) -> dict:
     return {"title": "", "tags": []}
 
 
+def encode_image_to_data_url(image_path: Path) -> str:
+    """Read an image file and return a base64 data URL for the Groq API."""
+    ext = image_path.suffix.lower()
+    mime_map = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }
+    mime_type = mime_map.get(ext, "image/jpeg")
+
+    with image_path.open("rb") as f:
+        encoded = base64.b64encode(f.read()).decode("utf-8")
+
+    return f"data:{mime_type};base64,{encoded}"
+
 
 def generate_metadata(image_path: Path) -> str:
-    # Get filename without extension for better context
-    filename = image_path.stem
-    
+    data_url = encode_image_to_data_url(image_path)
+
     response = client.chat.completions.create(
-        model="llama-3.1-8b-instant",
+        model=VISION_MODEL,
         messages=[
             {
-                "role": "system",
-                "content": "You are a metadata generator. Create meaningful titles, descriptions, and tags based on image filenames. Output ONLY valid JSON."
-            },
-            {
                 "role": "user",
-                "content": f"""Generate metadata for an image named: "{filename}"
+                "content": [
+                    {
+                        "type": "text",
+                        "text": """You are a professional Adobe Stock contributor. Analyze the image and generate the following:
 
-ou are a professional Adobe Stock contributor. Analyze the filename of the image and generate the following:
+1. A descriptive, SEO-friendly title suitable for Adobe Stock. Do not use underscores, dashes, or numbers. Length: 15-20 words.
+2. A list of 25-30 highly relevant tags/keywords for Adobe Stock. Include variations, colors, moods, and related concepts.
 
-1. A descriptive, SEO-friendly **title** suitable for Adobe Stock. Remove underscores, dashes, and numbers if possible [lenght 15-20 word].
-2. A **list of 25–30 highly relevant tags/keywords** for Adobe Stock. Include variations, colors, moods, and related concepts.
-
-Return JSON:
-{{
+Return ONLY valid JSON in exactly this format, with no extra text:
+{
   "title": "descriptive title here",
   "tags": ["tag1", "tag2", "tag3"]
-}}"""
+}"""
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": data_url}
+                    }
+                ]
             }
         ],
         temperature=0.7
@@ -114,6 +133,8 @@ Return JSON:
 
 def process_file(file_path: Path):
     print(f"\nProcessing: {file_path.name}")
+
+    original_filename = file_path.name
 
     if CONVERT_TO_JPG:
         file_path = convert_to_jpg(file_path)
@@ -126,9 +147,9 @@ def process_file(file_path: Path):
     print("Parsed Metadata:", metadata)
 
     all_metadata.append({
-        "filename": file_path.name,
-        "title": metadata.get("title", ""),
-        "tags": ", ".join(metadata.get("tags", []))
+        "Filename": original_filename,
+        "Title": metadata.get("title", ""),
+        "Keywords": ", ".join(metadata.get("tags", []))
     })
 
 
@@ -140,13 +161,12 @@ def save_csv():
     with CSV_OUTPUT_FILE.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(
             f,
-            fieldnames=["filename", "title", "tags"]
+            fieldnames=["Filename", "Title", "Keywords"]
         )
         writer.writeheader()
         writer.writerows(all_metadata)
 
     print(f"\nCSV saved: {CSV_OUTPUT_FILE}")
-
 
 
 def main():
